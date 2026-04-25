@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Connecting...</title>
+</head>
+<body>
+  <h3>Mic Realtime</h3>
+  <audio id="audio" autoplay></audio>
+
+<script src="https://cdn.socket.io/4.0.0/socket.io.min.js"></script>
+<script>
+const socket = io();
+
+let pc;
+let role = null;
+
+function updateStatus(s){
+  document.title = s;
+}
+
+function createPeer(){
+  pc = new RTCPeerConnection({
+    iceServers: [
+      { urls: "stun:stun.l.google.com:19302" }
+    ]
+  });
+
+  pc.ontrack = e => {
+    document.getElementById("audio").srcObject = e.streams[0];
+  };
+
+  pc.onicecandidate = e => {
+    if(e.candidate){
+      socket.emit("signal",{candidate:e.candidate});
+    }
+  };
+
+  pc.onconnectionstatechange = () => {
+    if(pc.connectionState==="connected"){
+      updateStatus("🟢 Connected");
+    }else if(pc.connectionState==="failed"){
+      updateStatus("🔄 Reconnecting...");
+      reconnect();
+    }
+  };
+}
+
+async function startSender(){
+  try{
+    const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+
+    stream.getTracks().forEach(track=>{
+      track.onended=()=>{
+        reconnect();
+      };
+    });
+
+    stream.getTracks().forEach(track=>pc.addTrack(track,stream));
+
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+
+    socket.emit("signal",{offer});
+  }catch(e){
+    setTimeout(startSender,2000);
+  }
+}
+
+function reconnect(){
+  try{ pc.close(); }catch(e){}
+  createPeer();
+  if(role==="sender") startSender();
+}
+
+socket.on("signal", async data=>{
+  if(data.offer){
+    await pc.setRemoteDescription(data.offer);
+    const answer = await pc.createAnswer();
+    await pc.setLocalDescription(answer);
+    socket.emit("signal",{answer});
+  }else if(data.answer){
+    await pc.setRemoteDescription(data.answer);
+  }else if(data.candidate){
+    try{ await pc.addIceCandidate(data.candidate); }catch(e){}
+  }
+});
+
+socket.on("role", r=>{
+  role=r;
+  createPeer();
+  if(role==="sender"){
+    startSender();
+  }
+});
+
+updateStatus("🔄 Connecting...");
+socket.emit("join");
+</script>
+</body>
+</html>
